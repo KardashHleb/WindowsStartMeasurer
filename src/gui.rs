@@ -34,7 +34,6 @@ static mut FONT: isize = 0;
 static mut LOG_FONT: isize = 0;
 
 pub fn run() {
-    measure::repair_autostart();
     unsafe {
         let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_STANDARD_CLASSES };
         InitCommonControlsEx(&icc);
@@ -66,10 +65,14 @@ pub fn run() {
             std::ptr::null(),
         );
         if hwnd.is_null() {
+            let text = wide("Не удалось открыть окно Windows Start Measurer.");
+            let caption = wide("Windows Start Measurer");
+            MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_OK | MB_ICONERROR);
             return;
         }
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
+        measure::repair_autostart();
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

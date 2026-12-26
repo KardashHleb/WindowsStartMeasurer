@@ -635,16 +635,34 @@ pub fn autostart_error() -> String {
     AUTOSTART_ERROR.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
-pub fn legacy_logon_launch() -> bool {
-    if !task_installed() || task_has_measure_flag() {
-        return false;
-    }
-    match session_times().logon {
-        Some(logon) => {
-            let age = now().ms - logon.ms;
-            (0..90_000).contains(&age)
+pub fn launched_by_scheduler() -> bool {
+    matches!(parent_exe_name().as_deref(), Some("svchost.exe" | "taskeng.exe" | "taskhostw.exe"))
+}
+
+fn parent_exe_name() -> Option<String> {
+    let pid = std::process::id();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return None;
         }
-        None => false,
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut parent = 0u32;
+        let mut names = Vec::new();
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                if entry.th32ProcessID == pid {
+                    parent = entry.th32ParentProcessID;
+                }
+                names.push((entry.th32ProcessID, utf16(&entry.szExeFile).to_lowercase()));
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snap);
+        names.into_iter().find(|(id, _)| *id == parent).map(|(_, name)| name)
     }
 }
 

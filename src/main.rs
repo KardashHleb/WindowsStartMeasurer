@@ -26,7 +26,7 @@ fn main() {
         gui::run();
         return;
     }
-    if measure::legacy_logon_launch() {
+    if measure::launched_by_scheduler() {
         if measure::autostart_enabled() {
             measure::measure();
         }
