@@ -9,7 +9,9 @@ mod measure;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--measure") {
-        measure::measure();
+        if measure::autostart_enabled() {
+            measure::measure();
+        }
         return;
     }
     if args.iter().any(|a| a == "--install") {
@@ -25,7 +27,9 @@ fn main() {
         return;
     }
     if measure::legacy_logon_launch() {
-        measure::measure();
+        if measure::autostart_enabled() {
+            measure::measure();
+        }
         return;
     }
     gui::run();

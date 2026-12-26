@@ -1,4 +1,13 @@
-use std::{env, fs, io::Write, os::windows::process::CommandExt, path::PathBuf, process::Command, thread, time::Duration};
+use std::{
+    env, fs,
+    io::Write,
+    os::windows::process::CommandExt,
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::Mutex,
+    thread,
+    time::Duration,
+};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, SYSTEMTIME},
     Storage::FileSystem::FileTimeToLocalFileTime,
@@ -22,6 +31,7 @@ const TASK_NAME: &str = "WindowsStartMeasurer";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
 const SYSTEM_PROCESS_INFORMATION: u32 = 5;
+static AUTOSTART_ERROR: Mutex<String> = Mutex::new(String::new());
 
 const PROCS: &[(&str, &str)] = &[
     ("logonui.exe", "экран входа"),
@@ -494,14 +504,14 @@ pub fn full_log_path() -> PathBuf {
 }
 
 pub fn install(show_ui: bool) -> bool {
+    let _ = fs::create_dir_all(log_dir());
+    let flag_ok = fs::remove_file(disabled_flag()).is_ok() || !disabled_flag().exists();
+    let startup_ok = write_startup();
     let exe = env::current_exe().expect("current exe");
     let tr = format!("\"{}\" --measure", exe.display());
-    let ok = Command::new("schtasks")
-        .args(["/Create", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "LIMITED", "/F", "/TR", &tr])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map(|code| code.success())
-        .unwrap_or(false);
+    let _ = schtasks_ok(&["/Create", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "LIMITED", "/F", "/TR", &tr]);
+    let ok = flag_ok && startup_ok && autostart_enabled();
+    set_autostart_error(if ok { "" } else { "Не удалось включить автозапуск." });
     if show_ui {
         if ok {
             message("Автозапуск включён. После следующего входа в Windows появится новый лог.", false);
@@ -513,34 +523,116 @@ pub fn install(show_ui: bool) -> bool {
 }
 
 pub fn uninstall(show_ui: bool) -> bool {
-    let _ = Command::new("schtasks")
-        .args(["/Delete", "/TN", TASK_NAME, "/F"])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status();
+    let _ = fs::create_dir_all(log_dir());
+    let flag_ok = fs::write(disabled_flag(), b"off").is_ok();
+    let _ = fs::remove_file(startup_file());
+    let _ = schtasks_ok(&["/Delete", "/TN", TASK_NAME, "/F"]);
+    if task_present() {
+        let _ = schtasks_ok(&["/Change", "/TN", TASK_NAME, "/DISABLE"]);
+    }
+    let ok = flag_ok && !autostart_enabled();
+    set_autostart_error(if ok { "" } else { "Не удалось выключить автозапуск." });
     if show_ui {
-        message("Автозапуск выключен.", false);
+        if ok {
+            message("Автозапуск выключен.", false);
+        } else {
+            message("Не удалось выключить автозапуск.", true);
+        }
+    }
+    ok
+}
+
+pub fn autostart_enabled() -> bool {
+    !disabled_flag().exists() && (startup_file().exists() || task_enabled())
+}
+
+pub fn task_installed() -> bool {
+    autostart_enabled()
+}
+
+fn task_enabled() -> bool {
+    match read_task_xml() {
+        Some(xml) => task_xml_enabled(&xml),
+        None => schtasks_ok(&["/Query", "/TN", TASK_NAME]),
+    }
+}
+
+fn disabled_flag() -> PathBuf {
+    log_dir().join("autostart.off")
+}
+
+fn startup_file() -> PathBuf {
+    PathBuf::from(env::var_os("APPDATA").unwrap_or_else(|| ".".into()))
+        .join(r"Microsoft\Windows\Start Menu\Programs\Startup")
+        .join("WindowsStartMeasurer.vbs")
+}
+
+fn write_startup() -> bool {
+    let exe = match env::current_exe() {
+        Ok(path) => path,
+        Err(_) => return false,
+    };
+    let script = format!(
+        "CreateObject(\"Wscript.Shell\").Run \"\"\"{}\"\" --measure\", 0, False\r\n",
+        exe.display()
+    );
+    fs::write(startup_file(), script).is_ok()
+}
+
+fn task_present() -> bool {
+    task_file().exists() || schtasks_ok(&["/Query", "/TN", TASK_NAME])
+}
+
+fn task_has_measure_flag() -> bool {
+    if let Some(xml) = read_task_xml() {
+        return xml.contains("--measure");
+    }
+    match schtasks_output(&["/Query", "/TN", TASK_NAME, "/XML"]) {
+        Some(out) if out.status.success() => decode_output(&out.stdout).contains("--measure"),
+        _ => false,
+    }
+}
+
+fn task_xml_enabled(xml: &str) -> bool {
+    if let Some(settings) = xml.split("<Settings>").nth(1) {
+        let settings = settings.split("</Settings>").next().unwrap_or(settings);
+        return !settings.contains("<Enabled>false</Enabled>");
     }
     true
 }
 
-pub fn task_installed() -> bool {
-    Command::new("schtasks")
-        .args(["/Query", "/TN", TASK_NAME])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map(|code| code.success())
-        .unwrap_or(false)
+fn task_file() -> PathBuf {
+    PathBuf::from(r"C:\Windows\System32\Tasks").join(TASK_NAME)
 }
 
-fn task_has_measure_flag() -> bool {
-    let output = Command::new("schtasks")
-        .args(["/Query", "/TN", TASK_NAME, "/XML"])
+fn read_task_xml() -> Option<String> {
+    let bytes = fs::read(task_file()).ok()?;
+    Some(decode_output(&bytes))
+}
+
+fn schtasks_ok(args: &[&str]) -> bool {
+    schtasks_output(args).map(|out| out.status.success()).unwrap_or(false)
+}
+
+fn schtasks_output(args: &[&str]) -> Option<std::process::Output> {
+    Command::new("schtasks")
+        .args(args)
         .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    match output {
-        Ok(out) if out.status.success() => decode_output(&out.stdout).contains("--measure"),
-        _ => false,
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()
+}
+
+fn set_autostart_error(text: &str) {
+    if let Ok(mut slot) = AUTOSTART_ERROR.lock() {
+        *slot = text.to_string();
     }
+}
+
+pub fn autostart_error() -> String {
+    AUTOSTART_ERROR.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
 pub fn legacy_logon_launch() -> bool {
@@ -557,7 +649,7 @@ pub fn legacy_logon_launch() -> bool {
 }
 
 pub fn repair_autostart() {
-    if task_installed() && !task_has_measure_flag() {
+    if autostart_enabled() && (!startup_file().exists() || (task_present() && !task_has_measure_flag())) {
         let _ = install(false);
     }
 }
