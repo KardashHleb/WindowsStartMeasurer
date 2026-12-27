@@ -1,4 +1,4 @@
-//! Measures boot, logon and WinRust desktop handoff, then writes a log.
+//! Measures Windows boot, logon, and desktop handoff, then writes a log.
 //! Double-click opens the control window; `--measure` is used by the logon task.
 
 #![windows_subsystem = "windows"]

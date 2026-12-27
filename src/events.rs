@@ -40,20 +40,20 @@ struct EventRow {
 pub fn write_boot_events(boot: &Stamp, auth_start: Option<&Stamp>, session: Option<&Stamp>) {
     let until = measure::now();
     let mut out = format!("=== {} ===\n", until.text);
-    out.push_str(&format!("загрузка Windows       {}\n", boot.text));
+    out.push_str(&format!("Windows boot           {}\n", boot.text));
     if let Some(auth) = auth_start {
-        out.push_str(&format!("начало входа           {}\n", auth.text));
+        out.push_str(&format!("logon started          {}\n", auth.text));
     }
     if let Some(session) = session {
-        out.push_str(&format!("сессия Windows         {}\n", session.text));
+        out.push_str(&format!("Windows session        {}\n", session.text));
     }
-    out.push_str(&format!("снято                  {}\n\n", until.text));
+    out.push_str(&format!("captured               {}\n\n", until.text));
 
     let mut rows = Vec::new();
     for (channel, system_filter) in CHANNELS {
         match read_channel(channel, boot.ms, until.ms, *system_filter) {
             Ok(mut found) => {
-                out.push_str(&format!("{channel}: {} событий\n", found.len()));
+                out.push_str(&format!("{channel}: {} events\n", found.len()));
                 rows.append(&mut found);
             }
             Err(err) => out.push_str(&format!("{channel}: {err}\n")),
@@ -63,9 +63,9 @@ pub fn write_boot_events(boot: &Stamp, auth_start: Option<&Stamp>, session: Opti
     rows.sort_by_key(|row| row.ms);
     out.push('\n');
     write_gaps(&mut out, boot, auth_start, session, &rows);
-    out.push_str("события:\n");
+    out.push_str("events:\n");
     if rows.is_empty() {
-        out.push_str("нет событий в этом окне\n");
+        out.push_str("no events in this window\n");
     }
     for row in &rows {
         out.push_str(&format!("{}  {:<18}  id={:<5}  {:<8}  {}\n", row.time, short_channel(&row.channel), row.id, row.level, row.provider));
@@ -80,18 +80,18 @@ pub fn write_boot_events(boot: &Stamp, auth_start: Option<&Stamp>, session: Opti
 }
 
 fn write_gaps(out: &mut String, boot: &Stamp, auth_start: Option<&Stamp>, session: Option<&Stamp>, rows: &[EventRow]) {
-    out.push_str("паузы больше 5 с:\n");
+    out.push_str("gaps longer than 5 s:\n");
     let from = auth_start.map(|s| s.ms).unwrap_or(boot.ms);
     let to = session.map(|s| s.ms).unwrap_or(boot.ms);
-    let mut marks: Vec<(i64, String)> = vec![(boot.ms, "загрузка Windows".into())];
+    let mut marks: Vec<(i64, String)> = vec![(boot.ms, "Windows boot".into())];
     if let Some(auth) = auth_start {
-        marks.push((auth.ms, "начало входа".into()));
+        marks.push((auth.ms, "logon started".into()));
     }
     for row in rows.iter().filter(|row| row.ms >= from.saturating_sub(2_000) && row.ms <= to.saturating_add(2_000)) {
         marks.push((row.ms, format!("{} id={}", short_channel(&row.channel), row.id)));
     }
     if let Some(session) = session {
-        marks.push((session.ms, "сессия Windows".into()));
+        marks.push((session.ms, "Windows session".into()));
     }
     marks.sort_by_key(|m| m.0);
     marks.dedup_by_key(|m| m.0);
@@ -100,11 +100,11 @@ fn write_gaps(out: &mut String, boot: &Stamp, auth_start: Option<&Stamp>, sessio
         let gap = pair[1].0 - pair[0].0;
         if gap >= GAP_MS {
             found = true;
-            out.push_str(&format!("  {:.1} с  {}  ->  {}\n", gap as f64 / 1000.0, pair[0].1, pair[1].1));
+            out.push_str(&format!("  {:.1} s  {}  ->  {}\n", gap as f64 / 1000.0, pair[0].1, pair[1].1));
         }
     }
     if !found {
-        out.push_str("  нет\n");
+        out.push_str("  none\n");
     }
     out.push('\n');
 }
@@ -148,7 +148,7 @@ fn read_channel(channel: &str, from_ms: i64, to_ms: i64, system_filter: bool) ->
 }
 
 fn keep_system(row: &EventRow) -> bool {
-    if matches!(row.level.as_str(), "крит" | "ошибка" | "предупр") {
+    if matches!(row.level.as_str(), "crit" | "error" | "warn") {
         return true;
     }
     matches!(
@@ -209,9 +209,9 @@ fn event_detail(xml: &str) -> String {
 
 fn query_error(code: u32) -> String {
     match code {
-        ERROR_ACCESS_DENIED => "нет доступа, запустите тулзу от администратора".into(),
-        ERROR_EVT_CHANNEL_NOT_FOUND => "канал недоступен".into(),
-        other => format!("не открылся, код {other}"),
+        ERROR_ACCESS_DENIED => "access denied, run the tool as administrator".into(),
+        ERROR_EVT_CHANNEL_NOT_FOUND => "channel unavailable".into(),
+        other => format!("could not open, code {other}"),
     }
 }
 
@@ -236,11 +236,11 @@ fn short_channel(channel: &str) -> String {
 
 fn level_name(level: &str) -> String {
     match level {
-        "1" => "крит".into(),
-        "2" => "ошибка".into(),
-        "3" => "предупр".into(),
-        "4" => "инфо".into(),
-        "5" => "подробно".into(),
+        "1" => "crit".into(),
+        "2" => "error".into(),
+        "3" => "warn".into(),
+        "4" => "info".into(),
+        "5" => "verbose".into(),
         other if other.is_empty() => "-".into(),
         other => other.into(),
     }

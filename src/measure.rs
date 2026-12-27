@@ -119,8 +119,8 @@ pub fn measure() {
         started.elapsed(),
         already_up,
     );
-    report.push_str("события загрузки: %LOCALAPPDATA%\\WindowsStartMeasurer\\boot-events.txt\n");
-    report.push_str("свои процессы: %LOCALAPPDATA%\\WindowsStartMeasurer\\watch.txt\n");
+    report.push_str("boot events: %LOCALAPPDATA%\\WindowsStartMeasurer\\boot-events.txt\n");
+    report.push_str("custom processes: %LOCALAPPDATA%\\WindowsStartMeasurer\\watch.txt\n");
     write_report(&report);
     crate::events::write_boot_events(&boot, auth_start.as_ref(), session.logon.as_ref());
 }
@@ -142,12 +142,12 @@ fn report(
     already_up: bool,
 ) -> String {
     let mut out = format!("=== {} ===\n", tool.text);
-    row(&mut out, "загрузка Windows", Some(boot));
-    row(&mut out, "экран входа LogonUI", logon_ui);
-    row(&mut out, "начало входа", auth_start);
-    row(&mut out, "последний ввод", last_input);
-    row(&mut out, "сессия Windows", session.logon.as_ref());
-    row(&mut out, "старт тулзы", Some(tool));
+    row(&mut out, "Windows boot", Some(boot));
+    row(&mut out, "LogonUI screen", logon_ui);
+    row(&mut out, "logon started", auth_start);
+    row(&mut out, "last input", last_input);
+    row(&mut out, "Windows session", session.logon.as_ref());
+    row(&mut out, "tool start", Some(tool));
     for exe in CORE_PROCS {
         if *exe == "logonui.exe" {
             continue;
@@ -162,56 +162,56 @@ fn report(
             write_proc_row(&mut out, seen, exe);
         }
     }
-    row(&mut out, "окно Progman", progman);
-    row(&mut out, "окно панели задач", tray);
+    row(&mut out, "Progman window", progman);
+    row(&mut out, "taskbar window", tray);
     if rs_desktop.is_some() || winrust_seen(seen) {
-        row(&mut out, "окно rs-desktop", rs_desktop);
+        row(&mut out, "rs-desktop window", rs_desktop);
     }
     if topbar.is_some() || winrust_seen(seen) {
-        row(&mut out, "окно topbar", topbar);
+        row(&mut out, "topbar window", topbar);
     }
     out.push('\n');
-    gap(&mut out, "загрузка -> LogonUI", Some(boot), logon_ui);
-    gap(&mut out, "LogonUI -> вход", logon_ui, auth_start);
-    gap(&mut out, "начало входа -> сессия", auth_start, session.logon.as_ref());
-    gap(&mut out, "загрузка -> сессия", Some(boot), session.logon.as_ref());
-    gap(&mut out, "последний ввод -> сессия", last_input, session.logon.as_ref());
-    gap(&mut out, "сессия -> explorer", session.logon.as_ref(), stamp(seen, "explorer.exe"));
-    gap(&mut out, "сессия -> Progman", session.logon.as_ref(), progman);
-    gap(&mut out, "сессия -> панель задач", session.logon.as_ref(), tray);
+    gap(&mut out, "boot -> LogonUI", Some(boot), logon_ui);
+    gap(&mut out, "LogonUI -> logon", logon_ui, auth_start);
+    gap(&mut out, "logon start -> session", auth_start, session.logon.as_ref());
+    gap(&mut out, "boot -> session", Some(boot), session.logon.as_ref());
+    gap(&mut out, "last input -> session", last_input, session.logon.as_ref());
+    gap(&mut out, "session -> explorer", session.logon.as_ref(), stamp(seen, "explorer.exe"));
+    gap(&mut out, "session -> Progman", session.logon.as_ref(), progman);
+    gap(&mut out, "session -> taskbar", session.logon.as_ref(), tray);
     if winrust_seen(seen) {
-        gap(&mut out, "сессия -> rs-shell", session.logon.as_ref(), stamp(seen, "rs-shell.exe"));
-        gap(&mut out, "сессия -> rs-desktop", session.logon.as_ref(), rs_desktop);
-        gap(&mut out, "сессия -> topbar", session.logon.as_ref(), topbar);
+        gap(&mut out, "session -> rs-shell", session.logon.as_ref(), stamp(seen, "rs-shell.exe"));
+        gap(&mut out, "session -> rs-desktop", session.logon.as_ref(), rs_desktop);
+        gap(&mut out, "session -> topbar", session.logon.as_ref(), topbar);
         gap(&mut out, "rs-shell -> rs-desktop", stamp(seen, "rs-shell.exe"), rs_desktop);
     }
     for exe in custom_watch() {
-        gap(&mut out, &format!("сессия -> {exe}"), session.logon.as_ref(), stamp(seen, &exe));
+        gap(&mut out, &format!("session -> {exe}"), session.logon.as_ref(), stamp(seen, &exe));
     }
     let av: Vec<&str> = OPTIONAL_PROCS.iter().filter(|(exe, kind)| *kind == "360" && seen.iter().any(|(n, _)| n == exe)).map(|(exe, _)| *exe).collect();
     if !av.is_empty() {
         out.push_str(&format!("360: {}\n", av.join(", ")));
     }
     if winrust_seen(seen) {
-        out.push_str("режим: найден WinRust, жду его окна\n");
+        out.push_str("mode: WinRust detected, waiting for its windows\n");
     } else {
-        out.push_str("режим: обычная Windows, жду рабочий стол и панель задач\n");
+        out.push_str("mode: stock Windows, waiting for the desktop and taskbar\n");
     }
-    out.push_str("последний ввод — ближайшая метка пароля, если после него не трогали мышь и клавиатуру\n");
+    out.push_str("last input is the closest password mark if the mouse and keyboard were idle afterwards\n");
     if logon_ui.is_none() {
-        out.push_str("LogonUI уже закрыт к старту тулзы; метка берётся из журнала, если он доступен\n");
+        out.push_str("LogonUI had already exited when the tool started; the mark comes from the event log when available\n");
     }
     if already_up {
-        out.push_str("рабочий стол уже был открыт, это снимок текущего входа\n");
+        out.push_str("the desktop was already open; this is a snapshot of the current session\n");
     }
-    out.push_str(&format!("наблюдение: {:.1} с\n", watched.as_secs_f32()));
+    out.push_str(&format!("watched: {:.1} s\n", watched.as_secs_f32()));
     out
 }
 
 fn write_proc_row(out: &mut String, seen: &[(String, Option<Stamp>)], exe: &str) {
     match seen.iter().find(|(n, _)| n == exe) {
         Some((_, Some(s))) => row(out, exe, Some(s)),
-        Some((_, None)) => out.push_str(&format!("{exe:<22} запущен, время старта недоступно\n")),
+        Some((_, None)) => out.push_str(&format!("{exe:<22} running, start time unavailable\n")),
         None => row(out, exe, None),
     }
 }
@@ -225,7 +225,7 @@ fn row(out: &mut String, name: &str, stamp: Option<&Stamp>) {
 
 fn gap(out: &mut String, name: &str, from: Option<&Stamp>, to: Option<&Stamp>) {
     if let (Some(from), Some(to)) = (from, to) {
-        out.push_str(&format!("{name:<22} {:.1} с\n", (to.ms - from.ms) as f64 / 1000.0));
+        out.push_str(&format!("{name:<22} {:.1} s\n", (to.ms - from.ms) as f64 / 1000.0));
     }
 }
 
@@ -431,7 +431,7 @@ fn ensure_watch_file() {
     let _ = fs::create_dir_all(log_dir());
     let _ = fs::write(
         path,
-        "# Дополнительные процессы для любой Windows, по одному exe в строке.\n# Пример:\n# discord.exe\n# steam.exe\n",
+        "# Extra processes to watch on any Windows PC, one exe name per line.\n# Example:\n# discord.exe\n# steam.exe\n",
     );
 }
 
@@ -635,12 +635,12 @@ pub fn install(show_ui: bool) -> bool {
     let tr = format!("\"{}\" --measure", exe.display());
     let _ = schtasks_ok(&["/Create", "/TN", TASK_NAME, "/SC", "ONLOGON", "/RL", "LIMITED", "/F", "/TR", &tr]);
     let ok = flag_ok && startup_ok && autostart_enabled();
-    set_autostart_error(if ok { "" } else { "Не удалось включить автозапуск." });
+    set_autostart_error(if ok { "" } else { "Could not enable autostart." });
     if show_ui {
         if ok {
-            message("Автозапуск включён. После следующего входа в Windows появится новый лог.", false);
+            message("Autostart is on. A new log will appear after the next Windows sign-in.", false);
         } else {
-            message("Не удалось включить автозапуск. Запустите программу от своего пользователя ещё раз.", true);
+            message("Could not enable autostart. Run the program again as your own user.", true);
         }
     }
     ok
@@ -655,12 +655,12 @@ pub fn uninstall(show_ui: bool) -> bool {
         let _ = schtasks_ok(&["/Change", "/TN", TASK_NAME, "/DISABLE"]);
     }
     let ok = flag_ok && !autostart_enabled();
-    set_autostart_error(if ok { "" } else { "Не удалось выключить автозапуск." });
+    set_autostart_error(if ok { "" } else { "Could not disable autostart." });
     if show_ui {
         if ok {
-            message("Автозапуск выключен.", false);
+            message("Autostart is off.", false);
         } else {
-            message("Не удалось выключить автозапуск.", true);
+            message("Could not disable autostart.", true);
         }
     }
     ok
