@@ -29,6 +29,7 @@ const ID_OPEN_DIR: i32 = 105;
 const ID_REPORT: i32 = 106;
 const ID_REFRESH: i32 = 107;
 const ID_HINT: i32 = 108;
+const ID_OPEN_EVENTS: i32 = 109;
 
 static mut FONT: isize = 0;
 static mut LOG_FONT: isize = 0;
@@ -109,6 +110,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 ID_OPEN_LAST => open_path(hwnd, &measure::last_log_path(), true),
                 ID_OPEN_LOG => open_path(hwnd, &measure::full_log_path(), true),
                 ID_OPEN_DIR => open_path(hwnd, &measure::log_dir(), false),
+                ID_OPEN_EVENTS => open_path(hwnd, &crate::events::boot_events_path(), true),
                 ID_REFRESH => refresh(hwnd),
                 _ => {}
             }
@@ -140,6 +142,7 @@ unsafe fn create_controls(hwnd: HWND) {
     child(hwnd, "BUTTON", "Открыть last.txt", 16, 96, 160, 32, ID_OPEN_LAST, WS_TABSTOP);
     child(hwnd, "BUTTON", "Открыть log.txt", 184, 96, 160, 32, ID_OPEN_LOG, WS_TABSTOP);
     child(hwnd, "BUTTON", "Папка логов", 352, 96, 140, 32, ID_OPEN_DIR, WS_TABSTOP);
+    child(hwnd, "BUTTON", "События загрузки", 500, 96, 160, 32, ID_OPEN_EVENTS, WS_TABSTOP);
     child(hwnd, "STATIC", "После включения перезагрузитесь и войдите как обычно. Лог появится здесь сам.", 16, 140, 710, 24, ID_HINT, 0);
     child_font(hwnd, "EDIT", "", 16, 172, 712, 450, ID_REPORT, WS_BORDER | WS_VSCROLL | WS_TABSTOP | ES_MULTILINE as u32 | ES_READONLY as u32 | ES_AUTOVSCROLL as u32, LOG_FONT);
 }

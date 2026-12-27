@@ -93,7 +93,7 @@ pub fn measure() {
 
     let logon_ui = stamp(&seen, "logonui.exe").cloned().or_else(|| event_after_boot("Microsoft-Windows-Winlogon/Diagnostic", 103, &boot));
     let auth_start = event_after_boot("Microsoft-Windows-Winlogon/Operational", 1, &boot);
-    let report = report(
+    let mut report = report(
         &boot,
         &session,
         last_input.as_ref(),
@@ -107,7 +107,9 @@ pub fn measure() {
         started.elapsed(),
         already_up,
     );
+    report.push_str("события загрузки: %LOCALAPPDATA%\\WindowsStartMeasurer\\boot-events.txt\n");
     write_report(&report);
+    crate::events::write_boot_events(&boot, auth_start.as_ref(), session.logon.as_ref());
 }
 
 fn report(
@@ -424,7 +426,7 @@ fn event_after_boot(channel: &str, event_id: u32, boot: &Stamp) -> Option<Stamp>
     }
 }
 
-fn render_event(event: EVT_HANDLE) -> Option<String> {
+pub(crate) fn render_event(event: EVT_HANDLE) -> Option<String> {
     unsafe {
         let mut used = 0u32;
         let mut props = 0u32;
@@ -441,7 +443,7 @@ fn render_event(event: EVT_HANDLE) -> Option<String> {
     }
 }
 
-fn stamp_from_event_xml(xml: &str) -> Option<Stamp> {
+pub(crate) fn stamp_from_event_xml(xml: &str) -> Option<Stamp> {
     let key = "SystemTime='";
     let start = xml.find(key)? + key.len();
     let end = xml[start..].find('\'')? + start;

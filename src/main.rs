@@ -3,6 +3,7 @@
 
 #![windows_subsystem = "windows"]
 
+mod events;
 mod gui;
 mod measure;
 
