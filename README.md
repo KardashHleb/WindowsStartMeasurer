@@ -151,3 +151,7 @@ If a process says `running, start time unavailable`, the process exists but Wind
 The logs stay on the local machine. They contain timestamps, process names, and event-log text from that boot. They do not contain passwords or keystrokes.
 
 Run the tool only on a computer you own or administer.
+
+## License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE).
