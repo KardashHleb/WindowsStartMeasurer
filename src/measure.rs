@@ -26,6 +26,7 @@ use windows_sys::Win32::{
 };
 
 const WATCH_FOR: Duration = Duration::from_secs(180);
+const EXTRA_GRACE: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(200);
 const TASK_NAME: &str = "WindowsStartMeasurer";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -33,26 +34,24 @@ const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
 const SYSTEM_PROCESS_INFORMATION: u32 = 5;
 static AUTOSTART_ERROR: Mutex<String> = Mutex::new(String::new());
 
-const PROCS: &[(&str, &str)] = &[
-    ("logonui.exe", "экран входа"),
-    ("winlogon.exe", "winlogon.exe"),
-    ("userinit.exe", "userinit.exe"),
-    ("explorer.exe", "explorer.exe"),
-    ("rs-shell.exe", "rs-shell.exe"),
-    ("topbar.exe", "topbar.exe"),
-    ("rust-explorer.exe", "rust-explorer.exe"),
-    ("reshell.exe", "reshell.exe"),
-    ("rs-launcher.exe", "rs-launcher.exe"),
-    ("qhsafetray.exe", "360 Total Security"),
-    ("qhsafemain.exe", "360 Total Security"),
-    ("qhactivedefense.exe", "360 Total Security"),
-    ("qhwatchdog.exe", "360 Total Security"),
-    ("360tray.exe", "360 Total Security"),
-    ("360sd.exe", "360 Total Security"),
-    ("360rp.exe", "360 Total Security"),
-    ("360rps.exe", "360 Total Security"),
-    ("zhudongfangyu.exe", "360 Total Security"),
-    ("360win10shield.exe", "360 Total Security"),
+const CORE_PROCS: &[&str] = &["logonui.exe", "winlogon.exe", "userinit.exe", "explorer.exe"];
+
+const OPTIONAL_PROCS: &[(&str, &str)] = &[
+    ("rs-shell.exe", "winrust"),
+    ("topbar.exe", "winrust"),
+    ("rust-explorer.exe", "winrust"),
+    ("reshell.exe", "winrust"),
+    ("rs-launcher.exe", "winrust"),
+    ("qhsafetray.exe", "360"),
+    ("qhsafemain.exe", "360"),
+    ("qhactivedefense.exe", "360"),
+    ("qhwatchdog.exe", "360"),
+    ("360tray.exe", "360"),
+    ("360sd.exe", "360"),
+    ("360rp.exe", "360"),
+    ("360rps.exe", "360"),
+    ("zhudongfangyu.exe", "360"),
+    ("360win10shield.exe", "360"),
 ];
 
 #[link(name = "ntdll")]
@@ -65,17 +64,23 @@ pub fn measure() {
     let last_input = last_input_stamp().or_else(|| session_times().last_input);
     let boot = boot_time();
     let session = session_times();
+    let watch = watch_list();
     let mut seen: Vec<(String, Option<Stamp>)> = Vec::new();
     let mut progman = None;
+    let mut tray = None;
     let mut rs_desktop = None;
     let mut topbar = None;
-    let already_up = window_up("Progman", Some("rs-desktop"));
+    let mut desktop_at = None;
+    let already_up = desktop_visible();
 
     let started = std::time::Instant::now();
     loop {
-        note_procs(&mut seen);
+        note_procs(&mut seen, &watch);
         if progman.is_none() && window_up("Progman", None) {
             progman = Some(now());
+        }
+        if tray.is_none() && window_up("Shell_TrayWnd", None) {
+            tray = Some(now());
         }
         if rs_desktop.is_none() && window_up("Progman", Some("rs-desktop")) {
             rs_desktop = Some(now());
@@ -83,13 +88,18 @@ pub fn measure() {
         if topbar.is_none() && window_up("topbar", None) {
             topbar = Some(now());
         }
-        let done = already_up || (rs_desktop.is_some() && topbar.is_some()) || started.elapsed() >= WATCH_FOR;
+        if desktop_at.is_none() && (progman.is_some() || tray.is_some()) {
+            desktop_at = Some(std::time::Instant::now());
+        }
+        let winrust = winrust_seen(&seen);
+        let extras_ready = extras_ready(&seen, &watch, winrust, rs_desktop.is_some(), topbar.is_some(), desktop_at);
+        let done = already_up || extras_ready || started.elapsed() >= WATCH_FOR;
         if done {
             break;
         }
         thread::sleep(POLL);
     }
-    note_procs(&mut seen);
+    note_procs(&mut seen, &watch);
 
     let logon_ui = stamp(&seen, "logonui.exe").cloned().or_else(|| event_after_boot("Microsoft-Windows-Winlogon/Diagnostic", 103, &boot));
     let auth_start = event_after_boot("Microsoft-Windows-Winlogon/Operational", 1, &boot);
@@ -101,13 +111,16 @@ pub fn measure() {
         auth_start.as_ref(),
         &tool_start,
         &seen,
+        &watch,
         progman.as_ref(),
+        tray.as_ref(),
         rs_desktop.as_ref(),
         topbar.as_ref(),
         started.elapsed(),
         already_up,
     );
     report.push_str("события загрузки: %LOCALAPPDATA%\\WindowsStartMeasurer\\boot-events.txt\n");
+    report.push_str("свои процессы: %LOCALAPPDATA%\\WindowsStartMeasurer\\watch.txt\n");
     write_report(&report);
     crate::events::write_boot_events(&boot, auth_start.as_ref(), session.logon.as_ref());
 }
@@ -120,7 +133,9 @@ fn report(
     auth_start: Option<&Stamp>,
     tool: &Stamp,
     seen: &[(String, Option<Stamp>)],
+    watch: &[String],
     progman: Option<&Stamp>,
+    tray: Option<&Stamp>,
     rs_desktop: Option<&Stamp>,
     topbar: Option<&Stamp>,
     watched: Duration,
@@ -133,19 +148,28 @@ fn report(
     row(&mut out, "последний ввод", last_input);
     row(&mut out, "сессия Windows", session.logon.as_ref());
     row(&mut out, "старт тулзы", Some(tool));
-    for (exe, _) in PROCS {
+    for exe in CORE_PROCS {
         if *exe == "logonui.exe" {
             continue;
         }
-        match seen.iter().find(|(n, _)| n == exe) {
-            Some((_, Some(s))) => row(&mut out, exe, Some(s)),
-            Some((_, None)) => out.push_str(&format!("{exe:<22} запущен, время старта недоступно\n")),
-            None => row(&mut out, exe, None),
+        write_proc_row(&mut out, seen, exe);
+    }
+    for exe in watch {
+        if CORE_PROCS.iter().any(|core| core == exe) {
+            continue;
+        }
+        if seen.iter().any(|(n, _)| n == exe) || custom_watch().iter().any(|n| n == exe) {
+            write_proc_row(&mut out, seen, exe);
         }
     }
     row(&mut out, "окно Progman", progman);
-    row(&mut out, "окно rs-desktop", rs_desktop);
-    row(&mut out, "окно topbar", topbar);
+    row(&mut out, "окно панели задач", tray);
+    if rs_desktop.is_some() || winrust_seen(seen) {
+        row(&mut out, "окно rs-desktop", rs_desktop);
+    }
+    if topbar.is_some() || winrust_seen(seen) {
+        row(&mut out, "окно topbar", topbar);
+    }
     out.push('\n');
     gap(&mut out, "загрузка -> LogonUI", Some(boot), logon_ui);
     gap(&mut out, "LogonUI -> вход", logon_ui, auth_start);
@@ -153,15 +177,25 @@ fn report(
     gap(&mut out, "загрузка -> сессия", Some(boot), session.logon.as_ref());
     gap(&mut out, "последний ввод -> сессия", last_input, session.logon.as_ref());
     gap(&mut out, "сессия -> explorer", session.logon.as_ref(), stamp(seen, "explorer.exe"));
-    gap(&mut out, "сессия -> rs-shell", session.logon.as_ref(), stamp(seen, "rs-shell.exe"));
-    gap(&mut out, "сессия -> rs-desktop", session.logon.as_ref(), rs_desktop);
-    gap(&mut out, "сессия -> topbar", session.logon.as_ref(), topbar);
-    gap(&mut out, "rs-shell -> rs-desktop", stamp(seen, "rs-shell.exe"), rs_desktop);
-    let av: Vec<&str> = PROCS.iter().filter(|(exe, kind)| *kind == "360 Total Security" && seen.iter().any(|(n, _)| n == exe)).map(|(exe, _)| *exe).collect();
-    if av.is_empty() {
-        out.push_str("360: не найден\n");
-    } else {
+    gap(&mut out, "сессия -> Progman", session.logon.as_ref(), progman);
+    gap(&mut out, "сессия -> панель задач", session.logon.as_ref(), tray);
+    if winrust_seen(seen) {
+        gap(&mut out, "сессия -> rs-shell", session.logon.as_ref(), stamp(seen, "rs-shell.exe"));
+        gap(&mut out, "сессия -> rs-desktop", session.logon.as_ref(), rs_desktop);
+        gap(&mut out, "сессия -> topbar", session.logon.as_ref(), topbar);
+        gap(&mut out, "rs-shell -> rs-desktop", stamp(seen, "rs-shell.exe"), rs_desktop);
+    }
+    for exe in custom_watch() {
+        gap(&mut out, &format!("сессия -> {exe}"), session.logon.as_ref(), stamp(seen, &exe));
+    }
+    let av: Vec<&str> = OPTIONAL_PROCS.iter().filter(|(exe, kind)| *kind == "360" && seen.iter().any(|(n, _)| n == exe)).map(|(exe, _)| *exe).collect();
+    if !av.is_empty() {
         out.push_str(&format!("360: {}\n", av.join(", ")));
+    }
+    if winrust_seen(seen) {
+        out.push_str("режим: найден WinRust, жду его окна\n");
+    } else {
+        out.push_str("режим: обычная Windows, жду рабочий стол и панель задач\n");
     }
     out.push_str("последний ввод — ближайшая метка пароля, если после него не трогали мышь и клавиатуру\n");
     if logon_ui.is_none() {
@@ -172,6 +206,14 @@ fn report(
     }
     out.push_str(&format!("наблюдение: {:.1} с\n", watched.as_secs_f32()));
     out
+}
+
+fn write_proc_row(out: &mut String, seen: &[(String, Option<Stamp>)], exe: &str) {
+    match seen.iter().find(|(n, _)| n == exe) {
+        Some((_, Some(s))) => row(out, exe, Some(s)),
+        Some((_, None)) => out.push_str(&format!("{exe:<22} запущен, время старта недоступно\n")),
+        None => row(out, exe, None),
+    }
 }
 
 fn row(out: &mut String, name: &str, stamp: Option<&Stamp>) {
@@ -191,9 +233,9 @@ fn stamp<'a>(seen: &'a [(String, Option<Stamp>)], name: &str) -> Option<&'a Stam
     seen.iter().find(|(n, _)| n == name).and_then(|(_, s)| s.as_ref())
 }
 
-fn note_procs(seen: &mut Vec<(String, Option<Stamp>)>) {
+fn note_procs(seen: &mut Vec<(String, Option<Stamp>)>, watch: &[String]) {
     for (name, stamp) in running() {
-        if !PROCS.iter().any(|(exe, _)| *exe == name) {
+        if !watch.iter().any(|exe| exe == &name) {
             continue;
         }
         if let Some((_, old)) = seen.iter_mut().find(|(n, _)| n == &name) {
@@ -311,6 +353,86 @@ fn process_start(pid: u32) -> Option<Stamp> {
         CloseHandle(handle);
         (ok != 0).then(|| stamp_from_filetime(created)).flatten()
     }
+}
+
+fn desktop_visible() -> bool {
+    window_up("Progman", None) || window_up("Shell_TrayWnd", None)
+}
+
+fn winrust_seen(seen: &[(String, Option<Stamp>)]) -> bool {
+    OPTIONAL_PROCS.iter().any(|(exe, kind)| *kind == "winrust" && seen.iter().any(|(n, _)| n == exe))
+}
+
+fn extras_ready(seen: &[(String, Option<Stamp>)], watch: &[String], winrust: bool, rs_desktop: bool, topbar: bool, desktop_at: Option<std::time::Instant>) -> bool {
+    let Some(desktop_at) = desktop_at else {
+        return false;
+    };
+    if winrust && !(rs_desktop && topbar) {
+        return false;
+    }
+    let custom = custom_watch();
+    let pending = custom.iter().any(|exe| watch.iter().any(|w| w == exe) && !seen.iter().any(|(n, _)| n == exe));
+    !pending || desktop_at.elapsed() >= EXTRA_GRACE
+}
+
+fn watch_list() -> Vec<String> {
+    ensure_watch_file();
+    let mut names: Vec<String> = CORE_PROCS.iter().map(|s| (*s).to_string()).collect();
+    for (exe, _) in OPTIONAL_PROCS {
+        names.push((*exe).to_string());
+    }
+    for exe in custom_watch() {
+        if !names.iter().any(|n| n == &exe) {
+            names.push(exe);
+        }
+    }
+    names
+}
+
+fn custom_watch() -> Vec<String> {
+    let mut names = Vec::new();
+    for path in watch_paths() {
+        if let Ok(text) = fs::read_to_string(&path) {
+            for line in text.lines() {
+                let line = line.trim().trim_start_matches('\u{feff}');
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let name = line.to_lowercase();
+                let name = if name.ends_with(".exe") { name } else { format!("{name}.exe") };
+                if !names.iter().any(|n| n == &name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    names
+}
+
+fn watch_paths() -> Vec<PathBuf> {
+    let mut paths = vec![watch_path()];
+    if let Ok(exe) = env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            paths.push(dir.join("watch.txt"));
+        }
+    }
+    paths
+}
+
+pub fn watch_path() -> PathBuf {
+    log_dir().join("watch.txt")
+}
+
+fn ensure_watch_file() {
+    let path = watch_path();
+    if path.exists() {
+        return;
+    }
+    let _ = fs::create_dir_all(log_dir());
+    let _ = fs::write(
+        path,
+        "# Дополнительные процессы для любой Windows, по одному exe в строке.\n# Пример:\n# discord.exe\n# steam.exe\n",
+    );
 }
 
 fn window_up(class: &str, title: Option<&str>) -> bool {

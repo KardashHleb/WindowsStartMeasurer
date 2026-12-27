@@ -2,7 +2,7 @@
 name = "windows-start-measurer"
 version = "0.3.0"
 edition = "2021"
-description = "Logs Windows boot, logon and WinRust desktop timings"
+description = "Logs Windows boot, logon and desktop timings"
 
 [dependencies]
 windows-sys = { version = "0.61", features = [
